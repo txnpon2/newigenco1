@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Redo2, Undo2, Save, RefreshCw, ExternalLink } from 'lucide-vue-next'
 import { mergeValuesPage, type ValuesPageContent } from '~/shared/valuesPage'
+import { translatePageDefaults } from '~/shared/pageDefaultsI18n'
 import { notifyContentChanged } from '~/composables/useLiveRefresh'
 import { isTypingElement, useUndoHistory } from '~/composables/useUndoHistory'
 import { useTheme } from '~/composables/useTheme'
@@ -14,14 +15,26 @@ const loadError = ref('')
 const saveError = ref('')
 const savedFromDb = ref(false)
 const { canUndo, canRedo, undo, redo, reset, isDirty } = useUndoHistory(form)
+// ภาษาที่กำลังแก้ไข (ไทยเป็นหลัก อังกฤษ/จีนเก็บเป็นฉบับแปลแยก)
+const editLocale = ref<'th' | 'en' | 'zh'>('th')
+const hasTranslation = ref(false)
+const localeQuery = () => (editLocale.value === 'th' ? '' : `?locale=${editLocale.value}`)
+watch(editLocale, (next, prev) => {
+  if (isDirty() && !window.confirm('มีการแก้ไขที่ยังไม่บันทึก ต้องการเปลี่ยนภาษาและทิ้งการแก้ไขนี้หรือไม่?')) {
+    editLocale.value = prev
+    return
+  }
+  load()
+})
 
 async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    const res = await $fetch<{ data: unknown }>('/api/admin/values-page')
+    const res = await $fetch<{ data: unknown; translated?: boolean }>(`/api/admin/values-page${localeQuery()}`)
+    hasTranslation.value = Boolean(res?.translated)
     savedFromDb.value = Boolean(res?.data)
-    form.value = mergeValuesPage(res?.data)
+    form.value = translatePageDefaults(mergeValuesPage(res?.data), editLocale.value)
   } catch (err: any) {
     loadError.value = 'โหลดข้อมูลไม่สำเร็จ: ' + (err?.data?.statusMessage || err?.statusMessage || 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้')
     form.value = mergeValuesPage(null)
@@ -37,7 +50,8 @@ async function save() {
   saveError.value = ''
   saving.value = true
   try {
-    await $fetch('/api/admin/values-page', {
+    if (editLocale.value !== 'th') hasTranslation.value = true
+    await $fetch(`/api/admin/values-page${localeQuery()}`, {
       method: 'PUT',
       body: { data: { blocks: form.value.blocks } }
     })
@@ -100,6 +114,8 @@ defineExpose({ isDirty })
         <Save class="w-4 h-4" />{{ saving ? 'กำลังบันทึก...' : mediaBusy ? 'กำลังอัปโหลดรูป...' : 'บันทึกและเผยแพร่' }}
       </button>
     </div>
+
+    <AdminPageLocaleBar v-model="editLocale" :translated="hasTranslation" :disabled="loading || saving" />
 
     <p v-if="loadError" role="alert" class="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2 text-xs font-bold text-amber-700 dark:text-amber-300">{{ loadError }}</p>
     <p v-if="saveError" role="alert" class="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2 text-xs font-bold text-red-600 dark:text-red-400">{{ saveError }}</p>

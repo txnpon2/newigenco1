@@ -39,8 +39,10 @@ const seedFromBackupsIfEmpty = async (db: Pool) => {
   // 1. Ensure default adminsystem user exists & has adminsystem role
   const email = (process.env.ADMIN_EMAIL || 'thanaponlnw007@gmail.com').trim().toLowerCase()
   const adminCount = await db.query<{ count: string }>('SELECT COUNT(*) AS count FROM cms_admin_users')
-  if (Number(adminCount.rows[0]?.count || 0) === 0) {
-    const password = process.env.ADMIN_PASSWORD || '123456789asdF'
+  const password = process.env.ADMIN_PASSWORD
+  if (Number(adminCount.rows[0]?.count || 0) === 0 && !password) {
+    console.warn('[db] No admin user yet and ADMIN_PASSWORD is not set: first admin not created')
+  } else if (Number(adminCount.rows[0]?.count || 0) === 0 && password) {
     await db.query(
       `INSERT INTO cms_admin_users (email, firstname, lastname, role, password_hash)
        VALUES ($1, $2, $3, 'adminsystem', $4)
@@ -360,6 +362,65 @@ export const ensureDbReady = async (): Promise<Pool> => {
         );
 
         CREATE INDEX IF NOT EXISTS activity_logs_created_at_idx ON activity_logs (created_at DESC);
+
+        -- Fields carried over from Strapi (nullable, added 2026-12-02)
+        ALTER TABLE cms_products
+          ADD COLUMN IF NOT EXISTS seo_title TEXT,
+          ADD COLUMN IF NOT EXISTS seo_description TEXT,
+          ADD COLUMN IF NOT EXISTS detail_route TEXT,
+          ADD COLUMN IF NOT EXISTS fallback_image_url TEXT;
+        ALTER TABLE cms_news_articles
+          ADD COLUMN IF NOT EXISTS seo_title TEXT,
+          ADD COLUMN IF NOT EXISTS seo_description TEXT,
+          ADD COLUMN IF NOT EXISTS blocks JSONB,
+          ADD COLUMN IF NOT EXISTS legacy_id INTEGER;
+        ALTER TABLE cms_portfolio_cases
+          ADD COLUMN IF NOT EXISTS location TEXT,
+          ADD COLUMN IF NOT EXISTS service_points TEXT,
+          ADD COLUMN IF NOT EXISTS queue_mode TEXT,
+          ADD COLUMN IF NOT EXISTS results JSONB,
+          ADD COLUMN IF NOT EXISTS tags JSONB,
+          ADD COLUMN IF NOT EXISTS fallback_image_url TEXT;
+        ALTER TABLE cms_inquiries
+          ADD COLUMN IF NOT EXISTS blueprint_spec TEXT,
+          ADD COLUMN IF NOT EXISTS admin_note TEXT;
+
+        -- Audit columns (added 2026-12-02): who created / updated / soft-deleted a row.
+        -- Deleting an admin account keeps the rows and sets these ids to NULL.
+        ALTER TABLE cms_products
+          ADD COLUMN IF NOT EXISTS created_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS updated_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS deleted_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL;
+        ALTER TABLE cms_news_articles
+          ADD COLUMN IF NOT EXISTS created_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS updated_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS deleted_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL;
+        ALTER TABLE cms_portfolio_cases
+          ADD COLUMN IF NOT EXISTS created_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS updated_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS deleted_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL;
+        ALTER TABLE cms_inquiries
+          ADD COLUMN IF NOT EXISTS created_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS updated_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS deleted_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL;
+        ALTER TABLE cms_media_files
+          ADD COLUMN IF NOT EXISTS created_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL;
+        ALTER TABLE cms_contact_page
+          ADD COLUMN IF NOT EXISTS updated_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL;
+        ALTER TABLE cms_admin_users
+          ADD COLUMN IF NOT EXISTS created_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW(),
+          ADD COLUMN IF NOT EXISTS updated_by_id INTEGER REFERENCES cms_admin_users(id) ON DELETE SET NULL;
+
+        -- Translations (added 2026-12-08): English / Chinese text per row.
+        -- Shape: { "en": { "name": "...", ... }, "zh": { ... } }. Thai stays in the normal columns.
+        ALTER TABLE cms_products ADD COLUMN IF NOT EXISTS translations JSONB;
+        ALTER TABLE cms_news_articles ADD COLUMN IF NOT EXISTS translations JSONB;
+        ALTER TABLE cms_portfolio_cases ADD COLUMN IF NOT EXISTS translations JSONB;
       `)
       await seedFromBackupsIfEmpty(db)
     })().catch((err) => {

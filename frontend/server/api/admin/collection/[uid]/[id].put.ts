@@ -1,8 +1,15 @@
+import { Prisma } from '@prisma/client'
 import { defineEventHandler, getRouterParam, readBody, createError } from 'h3'
 import { requireAdminUser } from '../../../../utils/auth'
 import { getPrisma } from '../../../../utils/prisma'
 import { logActivity } from '../../../../utils/activityLog'
 import { mapInquiryRow, mapNewsRow, mapPortfolioRow, mapProductRow, resolveMediaFieldUrl } from '../../../../utils/mappers'
+import { actorId } from '../../../../utils/audit'
+import { cleanTranslations, type TranslatableEntity } from '../../../../utils/translations'
+
+// undefined = leave as is, DbNull = clear, object = save
+const translationsField = (entity: TranslatableEntity, input: unknown) =>
+  input === undefined ? undefined : (cleanTranslations(entity, input) ?? Prisma.DbNull)
 
 const whereByDocOrId = (idParam: string) =>
   /^\d+$/.test(idParam) ? { OR: [{ documentId: idParam }, { id: Number(idParam) }] } : { documentId: idParam }
@@ -13,10 +20,11 @@ export default defineEventHandler(async (event) => {
   const idParam = decodeURIComponent(getRouterParam(event, 'id') || '')
   const body = await readBody<Record<string, any>>(event)
   const prisma = await getPrisma()
+  const by = await actorId(prisma, actor)
   const where = whereByDocOrId(idParam)
 
   if (uid === 'api::product.product') {
-    const cur = await prisma.cmsProduct.findFirst({ where })
+    const cur = await prisma.cmsProduct.findFirst({ where: { ...where, deletedAt: null } })
     if (!cur) throw createError({ statusCode: 404, statusMessage: 'ไม่พบข้อมูลสินค้า' })
 
     const resolvedImg = await resolveMediaFieldUrl(prisma, body.image)
@@ -26,6 +34,7 @@ export default defineEventHandler(async (event) => {
     const updated = await prisma.cmsProduct.update({
       where: { id: cur.id },
       data: {
+        updatedById: by,
         name: body.name ?? cur.name,
         slug: body.slug !== undefined ? (body.slug || null) : cur.slug,
         category: body.category ?? cur.category,
@@ -36,6 +45,11 @@ export default defineEventHandler(async (event) => {
         imageUrl: resolvedImg !== undefined ? resolvedImg : cur.imageUrl,
         features: (body.features !== undefined ? body.features : cur.features) ?? [],
         blocks: body.blocks !== undefined ? body.blocks : cur.blocks,
+        seoTitle: body.seoTitle ?? cur.seoTitle,
+        seoDescription: body.seoDescription ?? cur.seoDescription,
+        detailRoute: body.detailRoute ?? cur.detailRoute,
+        fallbackImageUrl: body.fallbackImageUrl ?? cur.fallbackImageUrl,
+        translations: translationsField('product', body.translations),
         publishedAt: nextPublishedAt,
         updatedAt: new Date()
       }
@@ -54,7 +68,7 @@ export default defineEventHandler(async (event) => {
   }
 
   if (uid === 'api::news-article.news-article') {
-    const cur = await prisma.cmsNewsArticle.findFirst({ where })
+    const cur = await prisma.cmsNewsArticle.findFirst({ where: { ...where, deletedAt: null } })
     if (!cur) throw createError({ statusCode: 404, statusMessage: 'ไม่พบข้อมูลข่าวสาร' })
 
     const resolvedImg = await resolveMediaFieldUrl(prisma, body.coverImage)
@@ -64,6 +78,7 @@ export default defineEventHandler(async (event) => {
     const updated = await prisma.cmsNewsArticle.update({
       where: { id: cur.id },
       data: {
+        updatedById: by,
         title: body.title ?? cur.title,
         slug: body.slug !== undefined ? (body.slug || null) : cur.slug,
         category: body.category ?? cur.category,
@@ -75,6 +90,11 @@ export default defineEventHandler(async (event) => {
         coverImageUrl: resolvedImg !== undefined ? resolvedImg : cur.coverImageUrl,
         fallbackImageUrl: body.fallbackImageUrl ?? cur.fallbackImageUrl,
         detail: body.detail !== undefined ? body.detail : cur.detail,
+        seoTitle: body.seoTitle ?? cur.seoTitle,
+        seoDescription: body.seoDescription ?? cur.seoDescription,
+        blocks: body.blocks !== undefined ? body.blocks : (cur.blocks ?? undefined),
+        legacyId: body.legacyId !== undefined ? (body.legacyId == null ? null : Number(body.legacyId)) : cur.legacyId,
+        translations: translationsField('news', body.translations),
         publishedAt: nextPublishedAt,
         updatedAt: new Date()
       }
@@ -93,19 +113,27 @@ export default defineEventHandler(async (event) => {
   }
 
   if (uid === 'api::portfolio-case.portfolio-case') {
-    const cur = await prisma.cmsPortfolioCase.findFirst({ where })
+    const cur = await prisma.cmsPortfolioCase.findFirst({ where: { ...where, deletedAt: null } })
     if (!cur) throw createError({ statusCode: 404, statusMessage: 'ไม่พบข้อมูลผลงาน' })
 
     const resolvedImg = await resolveMediaFieldUrl(prisma, body.coverImage)
     const updated = await prisma.cmsPortfolioCase.update({
       where: { id: cur.id },
       data: {
+        updatedById: by,
         title: body.title ?? cur.title,
         clientName: body.clientName ?? cur.clientName,
         category: body.category ?? cur.category,
-        metricHighlight: body.metricHighlight ?? cur.metricHighlight,
-        summary: body.summary ?? cur.summary,
+        metricHighlight: body.metricHighlight ?? body.highlight ?? cur.metricHighlight,
+        summary: body.summary ?? body.description ?? cur.summary,
+        location: body.location ?? cur.location,
+        servicePoints: body.servicePoints ?? cur.servicePoints,
+        queueMode: body.queueMode ?? cur.queueMode,
+        results: body.results !== undefined ? body.results : (cur.results ?? undefined),
+        tags: body.tags !== undefined ? body.tags : (cur.tags ?? undefined),
+        fallbackImageUrl: body.fallbackImageUrl ?? cur.fallbackImageUrl,
         coverImageUrl: resolvedImg !== undefined ? resolvedImg : cur.coverImageUrl,
+        translations: translationsField('portfolio', body.translations),
         updatedAt: new Date()
       }
     })
@@ -120,13 +148,15 @@ export default defineEventHandler(async (event) => {
   }
 
   if (uid === 'api::inquiry.inquiry') {
-    const cur = await prisma.cmsInquiry.findFirst({ where })
+    const cur = await prisma.cmsInquiry.findFirst({ where: { ...where, deletedAt: null } })
     if (!cur) throw createError({ statusCode: 404, statusMessage: 'ไม่พบข้อมูลผู้ติดต่อ' })
 
     const updated = await prisma.cmsInquiry.update({
       where: { id: cur.id },
       data: {
-        status: body.status ?? cur.status,
+        updatedById: by,
+        status: body.followUpStatus ?? body.status ?? cur.status,
+        adminNote: body.adminNote ?? cur.adminNote,
         updatedAt: new Date()
       }
     })

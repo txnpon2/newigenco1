@@ -1,4 +1,6 @@
 <script setup lang="ts">
+// Admin is Thai only: no /en or /zh copy of this page
+defineI18nRoute(false)
 import { ref, computed, watch, onMounted, onBeforeUnmount, type Ref } from 'vue'
 import {
   LayoutDashboard,
@@ -38,12 +40,13 @@ import {
 } from 'lucide-vue-next'
 import { useTheme } from '~/composables/useTheme'
 import AdminSidebar from '~/components/AdminSidebar.vue'
+import AdminTrash from '~/components/AdminTrash.vue'
 import type { AdminMenuItem } from '~/components/AdminSidebarSubmenu.vue'
 import { notifyContentChanged } from '~/composables/useLiveRefresh'
 import { isTypingElement, useUndoHistory } from '~/composables/useUndoHistory'
 import { newsEditorFields } from '~/shared/newsEditorFields'
 import { articleBlocks } from '~/composables/articleBlocks'
-import { compressImageIfNeeded, MAX_IMAGE_UPLOAD_BYTES, MAX_IMAGE_UPLOAD_MIB } from '~/shared/compressImage'
+import { prepareImageForUpload, ImageUploadError, IMAGE_UPLOAD_HINT } from '~/shared/compressImage'
 import { uploadNewsPhotos } from '~/shared/uploadNewsPhotos'
 import { blankProductSection, normalizeProductSections, productDetailHeading, productSlugFromName, type ProductSection } from '~/shared/productBlocks'
 import { originalProductDetailBlocks, productDetailBlocks } from '~/shared/productDetailDefaults'
@@ -65,6 +68,7 @@ const isCheckingAuth = ref(true)
 const currentUser = ref<any>(null)
 const loginForm = ref({ email: '', password: '' })
 const showPassword = ref(false)
+const showForgotHelp = ref(false)
 const loginLoading = ref(false)
 const loginError = ref('')
 
@@ -142,6 +146,7 @@ type AdminTab =
   | 'about-organization'
   | 'about-careers'
   | 'about-pdpa'
+  | 'trash'
   | 'users'
 
 const aboutPlaceholderMeta: Record<
@@ -206,7 +211,15 @@ const createAdminUser = async () => {
   }
 }
 
-const updateAdminUserRole = async (u: any, role: 'admin' | 'adminsystem' | 'pending') => {
+const roleChangeNotes: Record<string, string> = {
+  admin: 'admin แก้เนื้อหาเว็บได้ทั้งหมด แต่จัดการบัญชีผู้ดูแลไม่ได้',
+  adminsystem: 'adminsystem ทำได้ทุกอย่าง รวมถึงเพิ่ม ลบ และเปลี่ยนตำแหน่งของผู้ดูแลคนอื่น ให้เฉพาะคนที่ไว้ใจได้',
+  pending: 'pending คือระงับสิทธิ์ชั่วคราว เจ้าของบัญชีจะเข้าหน้าจัดการไม่ได้จนกว่าจะเปลี่ยนกลับ (บัญชีไม่ถูกลบ)'
+}
+
+// Returns false when the admin cancels, so the role dropdown can snap back to the old value.
+const updateAdminUserRole = async (u: any, role: 'admin' | 'adminsystem' | 'pending'): Promise<boolean> => {
+  if (u.role !== 'pending' && !confirm(`เปลี่ยนตำแหน่งของ ${u.email} จาก ${u.role} เป็น ${role} ใช่หรือไม่?\n\n${roleChangeNotes[role]}\n\nมีผลทันทีที่กดตกลง`)) return false
   try {
     await $fetch(`/api/admin/users/${u.id}`, {
       method: 'PUT',
@@ -214,9 +227,17 @@ const updateAdminUserRole = async (u: any, role: 'admin' | 'adminsystem' | 'pend
     })
     showToast(`อัปเดตตำแหน่งของ ${u.email} เป็น ${role} แล้ว`)
     await fetchAdminUsers()
+    return true
   } catch (err: any) {
     showToast(err?.data?.statusMessage || 'ไม่สามารถเปลี่ยนตำแหน่งได้')
+    return false
   }
+}
+
+const onRoleSelect = async (u: any, event: Event) => {
+  const select = event.target as HTMLSelectElement
+  const ok = await updateAdminUserRole(u, select.value as 'admin' | 'adminsystem' | 'pending')
+  if (!ok) select.value = u.role
 }
 
 const updateAdminUserPassword = async (u: any) => {
@@ -238,7 +259,10 @@ const updateAdminUserPassword = async (u: any) => {
 }
 
 const deleteAdminUser = async (u: any) => {
-  if (!confirm(`ต้องการลบบัญชี ${u.email} ใช่หรือไม่?`)) return
+  const warning = u.role === 'pending'
+    ? `ปฏิเสธและลบคำขอของ ${u.email} ใช่หรือไม่?\n\nเจ้าของอีเมลยังกดเข้าสู่ระบบด้วย Google เพื่อส่งคำขอใหม่ได้`
+    : `ลบบัญชี ${u.email} ถาวรใช่หรือไม่?\n\nการลบบัญชีผู้ดูแลกู้คืนไม่ได้ (ไม่ไปถังขยะเหมือนข่าวหรือสินค้า)\nถ้าแค่ต้องการพักงาน ให้เปลี่ยนตำแหน่งเป็น pending แทน`
+  if (!confirm(warning)) return
   try {
     await $fetch(`/api/admin/users/${u.id}`, { method: 'DELETE' })
     showToast('ลบบัญชีผู้ดูแลระบบเรียบร้อยแล้ว')
@@ -382,11 +406,11 @@ const confirmDeleteEntry = async () => {
       method: 'DELETE'
     })
     deleteTarget.value = null
-    showToast('ลบข้อมูลเรียบร้อยแล้ว')
+    showToast('ย้ายไปถังขยะแล้ว (กู้คืนได้ที่เมนูถังขยะ)')
     notifyContentChanged(uid)
     await refreshFn()
-  } catch {
-    showToast('ไม่สามารถลบข้อมูลได้')
+  } catch (err: any) {
+    showToast(err?.data?.statusMessage || 'ไม่สามารถลบข้อมูลได้')
   } finally {
     deletingEntry.value = false
   }
@@ -521,11 +545,7 @@ const uploadImageFile = async (event: Event): Promise<{ id: number; url: string 
   uploadingImage.value = true
   imageUploadError.value = ''
   try {
-    const file = await compressImageIfNeeded(rawFile)
-    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
-      imageUploadError.value = `รูปมีขนาดเกิน ${MAX_IMAGE_UPLOAD_MIB} MB กรุณาลดขนาดไฟล์แล้วลองใหม่`
-      return null
-    }
+    const file = await prepareImageForUpload(rawFile)
     const formData = new FormData()
     formData.append('files', file)
     const uploaded = await $fetch<{ id: number; url: string }[]>('/api/admin/upload', {
@@ -546,7 +566,9 @@ const uploadImageFile = async (event: Event): Promise<{ id: number; url: string 
     }
     imageUploadError.value = 'ระบบไม่ได้รับข้อมูลรูปภาพ กรุณาลองใหม่'
   } catch (err: any) {
-    imageUploadError.value = err?.data?.statusMessage || 'อัปโหลดรูปภาพไม่สำเร็จ กรุณาลองใหม่'
+    imageUploadError.value = err instanceof ImageUploadError
+      ? err.message
+      : err?.data?.statusMessage || 'อัปโหลดรูปภาพไม่สำเร็จ กรุณาลองใหม่'
   } finally {
     uploadingImage.value = false
     input.value = ''
@@ -615,6 +637,29 @@ const newsSaveError = ref('')
 const newsEditorBody = ref<HTMLElement | null>(null)
 const { newsList: originalNews } = useNews()
 const newsMediaBusy = ref(false)
+// คำแปลภาษาอังกฤษ / จีน ของสินค้าและข่าว (เก็บในคอลัมน์ translations)
+const cloneTranslations = (value: any) => {
+  const out = value && typeof value === 'object' ? JSON.parse(JSON.stringify(value)) : {}
+  out.en = out.en && typeof out.en === 'object' ? out.en : {}
+  out.zh = out.zh && typeof out.zh === 'object' ? out.zh : {}
+  return out
+}
+const newsTranslationFields = computed(() => [
+  { key: 'title', label: 'หัวข้อข่าว', thai: newsForm.value.title },
+  { key: 'excerpt', label: 'เนื้อหาย่อ', type: 'textarea' as const, thai: newsForm.value.excerpt },
+  { key: 'seoTitle', label: 'หัวข้อ SEO', thai: newsForm.value.seoTitle },
+  { key: 'seoDescription', label: 'คำอธิบาย SEO', type: 'textarea' as const, thai: newsForm.value.seoDescription }
+])
+const productTranslationFields = computed(() => [
+  { key: 'name', label: 'ชื่อสินค้า', thai: productForm.value.name },
+  { key: 'badge', label: 'ป้ายกำกับ', thai: productForm.value.badge },
+  { key: 'shortDesc', label: 'คำอธิบายย่อ', type: 'textarea' as const, thai: productForm.value.shortDesc },
+  { key: 'fullDetails', label: 'รายละเอียดเต็ม', type: 'textarea' as const, thai: productForm.value.fullDetails },
+  { key: 'features', label: 'จุดเด่น / คุณสมบัติ (บรรทัดละ 1 ข้อ)', type: 'lines' as const, thai: productForm.value.featuresText },
+  { key: 'seoTitle', label: 'หัวข้อ SEO', thai: productForm.value.seoTitle },
+  { key: 'seoDescription', label: 'คำอธิบาย SEO', type: 'textarea' as const, thai: productForm.value.seoDescription }
+])
+
 const newsForm = ref<any>({
   documentId: null,
   title: '',
@@ -656,7 +701,8 @@ const openNewsModal = (item?: any) => {
       coverGallery: Array.isArray(item.detail?.coverGallery) ? [...item.detail.coverGallery] : [],
       coverImageId: item.coverImage?.id || null,
       previewUrl: item.coverImage?.url ? resolveImage(item.coverImage) : item.fallbackImageUrl || '',
-      fallbackImageUrl: item.fallbackImageUrl || ''
+      fallbackImageUrl: item.fallbackImageUrl || '',
+      translations: cloneTranslations(item.translations)
     }
   } else {
     const todayThai = new Date().toLocaleDateString('th-TH', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -678,7 +724,8 @@ const openNewsModal = (item?: any) => {
       coverGallery: [],
       coverImageId: null,
       previewUrl: '',
-      fallbackImageUrl: ''
+      fallbackImageUrl: '',
+      translations: cloneTranslations(null)
     }
   }
   newsModalOpen.value = true
@@ -780,6 +827,7 @@ const saveNews = async (publish: boolean) => {
       readTime: newsForm.value.readTime || null,
       excerpt: resolvedExcerpt,
       fallbackImageUrl: newsForm.value.fallbackImageUrl || null,
+      translations: newsForm.value.translations,
       _publish: false
     }
     const detail = newsDetailPayload()
@@ -959,7 +1007,8 @@ const blankProductForm = () => ({
   blocks: [] as ProductSection[],
   imageId: null as number | null,
   previewUrl: '',
-  fallbackImageUrl: '/images/products/software-ondemand.svg'
+  fallbackImageUrl: '/images/products/software-ondemand.svg',
+  translations: cloneTranslations(null)
 })
 const productForm = ref<any>(blankProductForm())
 const restorableProductBlocks = computed(() => productForm.value.documentId && !productForm.value.blocks.length
@@ -1008,7 +1057,8 @@ const openProductModal = (item?: any) => {
         blocks: normalizeProductSections(JSON.parse(JSON.stringify(productDetailBlocks(item) ?? []))),
         imageId: item.image?.id || null,
         previewUrl: resolveImage(item.image, item.fallbackImageUrl),
-        fallbackImageUrl: item.fallbackImageUrl || ''
+        fallbackImageUrl: item.fallbackImageUrl || '',
+        translations: cloneTranslations(item.translations)
       }
     : blankProductForm()
   productModalOpen.value = true
@@ -1080,6 +1130,7 @@ const saveProduct = async (publish: boolean) => {
       seoDescription: (productForm.value.seoDescription || '').trim(),
       blocks: productForm.value.blocks,
       fallbackImageUrl: productForm.value.fallbackImageUrl || '/images/products/software-ondemand.svg',
+      translations: productForm.value.translations,
       _publish: publish
     }
     if (productForm.value.imageId) payload.image = productForm.value.imageId
@@ -1295,6 +1346,13 @@ const sidebarMenuItems = computed<AdminMenuItem[]>(() => {
       icon: Menu,
       isActive: activeTab.value === 'navbar',
       onSelect: () => goTab('navbar')
+    },
+    {
+      id: 'trash',
+      label: 'ถังขยะ (กู้คืนข้อมูล)',
+      icon: Trash2,
+      isActive: activeTab.value === 'trash',
+      onSelect: () => goTab('trash')
     }
   ]
 
@@ -1435,6 +1493,26 @@ onMounted(() => {
                 <Eye v-else class="w-4 h-4" />
               </button>
             </div>
+            <div class="mt-2 text-right">
+              <button
+                type="button"
+                class="text-xs font-semibold text-[#00A854] dark:text-[#00FF88] hover:underline cursor-pointer"
+                :aria-expanded="showForgotHelp"
+                aria-controls="forgot-password-help"
+                @click="showForgotHelp = !showForgotHelp"
+              >
+                ลืมรหัสผ่าน?
+              </button>
+            </div>
+            <div
+              v-if="showForgotHelp"
+              id="forgot-password-help"
+              class="mt-2 rounded-xl border border-[#00C864]/25 bg-[#00C864]/10 p-3.5 text-xs leading-relaxed space-y-1.5"
+            >
+              <p class="font-bold">ลืมรหัสผ่าน ทำได้ 2 ทาง</p>
+              <p>1. ติดต่อผู้ดูแลตำแหน่ง <b>adminsystem</b> ให้ตั้งรหัสผ่านใหม่ให้ (เมนู "จัดการผู้ดูแลระบบ") แล้วเข้าสู่ระบบด้วยรหัสใหม่ จากนั้นเปลี่ยนเป็นรหัสของคุณเองได้ที่ "จัดการโปรไฟล์"</p>
+              <p>2. ถ้าบัญชีของคุณเชื่อมกับ Google ไว้แล้ว กด <b>"เข้าสู่ระบบด้วย Google"</b> ด้านล่างได้เลย ไม่ต้องใช้รหัสผ่าน</p>
+            </div>
           </div>
 
           <button
@@ -1545,6 +1623,7 @@ onMounted(() => {
         :user-role-label="userRoleLabel"
         @toggle-theme="toggleTheme"
         @logout="handleLogout"
+        @profile-updated="currentUser = { ...currentUser, ...$event }"
       />
 
       <!-- Main Workspace Area -->
@@ -1573,6 +1652,7 @@ onMounted(() => {
               <span v-else-if="activeTab === 'about-careers'">แก้ไขหน้าสมัครงาน</span>
               <span v-else-if="activeTab === 'about-pdpa'">แก้ไขหน้าการคุ้มครองข้อมูลส่วนบุคคล</span>
               <span v-else-if="activeTab in aboutPlaceholderMeta">เกี่ยวกับเรา · {{ aboutPlaceholderMeta[activeTab as keyof typeof aboutPlaceholderMeta].title }}</span>
+              <span v-else-if="activeTab === 'trash'">ถังขยะ: กู้คืนสินค้า ข่าว และข้อความที่ถูกลบ</span>
               <span v-else-if="activeTab === 'users'">จัดการบัญชีผู้ดูแลระบบ</span>
             </h1>
           </div>
@@ -1834,7 +1914,6 @@ onMounted(() => {
                   เปิดอ่าน / อัปเดต
                 </button>
                 <button
-                  v-if="isAdminSystem"
                   type="button"
                   title="ลบข้อความ"
                   class="p-2 rounded-xl bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-white transition-all cursor-pointer"
@@ -1898,9 +1977,10 @@ onMounted(() => {
                       <label class="px-4 py-2.5 rounded-xl bg-[#00C864]/15 hover:bg-[#00C864] text-[#00A854] hover:text-white text-xs font-bold cursor-pointer flex items-center gap-2 transition-all">
                         <Upload class="w-4 h-4" />
                         <span>{{ uploadingImage ? 'กำลังอัปโหลด...' : 'เลือกรูปภาพจากเครื่อง' }}</span>
-                        <input type="file" accept="image/*" class="hidden" :disabled="uploadingImage" @change="onNewsImageSelect">
+                        <input type="file" accept="image/*,.heic,.heif" class="hidden" :disabled="uploadingImage" @change="onNewsImageSelect">
                       </label>
                     </div>
+                    <p class="mt-1.5 text-[11px] opacity-60">{{ IMAGE_UPLOAD_HINT }} · แนะนำรูปแนวนอน (16:9) เพราะการ์ดข่าวแสดงแบบแนวนอน</p>
                     <p v-if="imageUploadError" role="alert" class="mt-2 text-xs text-red-600 dark:text-red-400">{{ imageUploadError }}</p>
                   </div>
 
@@ -1933,6 +2013,8 @@ onMounted(() => {
                     <label class="block text-xs font-bold mb-1">เนื้อหาย่อ (แสดงบนการ์ดหน้าแรก) *</label>
                     <textarea v-model="newsForm.excerpt" rows="2" placeholder="สรุปสั้นๆ 1-2 บรรทัด..." class="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-black/50 border border-current/15 text-xs sm:text-sm text-black dark:text-white" />
                   </div>
+
+                  <AdminTranslationFields v-if="newsForm.translations" v-model="newsForm.translations" :fields="newsTranslationFields" />
 
                   <details class="space-y-3 border-t border-current/10 pt-3">
                     <summary class="cursor-pointer text-xs font-bold opacity-75">ตั้งค่า URL และ SEO (ไม่บังคับ)</summary>
@@ -2010,7 +2092,7 @@ onMounted(() => {
 
           <template v-else>
           <!-- Category Filter Pills & Instant Search Bar -->
-          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div class="flex flex-col lg:flex-row lg:flex-wrap lg:items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-1.5">
               <button
                 v-for="cat in newsCategories"
@@ -2024,7 +2106,26 @@ onMounted(() => {
               >
                 {{ cat }}
               </button>
+              <span class="mx-1 h-5 w-px bg-current/15" aria-hidden="true" />
+              <button
+                v-for="opt in [
+                  { key: 'all', text: 'ทุกสถานะ' },
+                  { key: 'published', text: 'เผยแพร่แล้ว' },
+                  { key: 'draft', text: 'ฉบับร่าง (ซ่อน)' }
+                ]"
+                :key="opt.key"
+                type="button"
+                :aria-pressed="newsStatusFilter === opt.key"
+                :class="[
+                  'px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer',
+                  newsStatusFilter === opt.key ? 'bg-[#022C22] text-white dark:bg-white dark:text-[#022C22]' : 'spatial-glass border border-current/10 opacity-75 hover:opacity-100'
+                ]"
+                @click="newsStatusFilter = opt.key as any"
+              >
+                {{ opt.text }}
+              </button>
             </div>
+            <p class="basis-full text-[11px] opacity-60 order-last">ไอคอนรูปตา: ตาเปิด = แสดงบนเว็บ · ตาปิด = ซ่อนจากเว็บ (ฉบับร่าง) กดเพื่อสลับได้ทันที · ลำดับเลขด้านซ้ายคือลำดับที่แสดงบนเว็บ ลากหรือกดลูกศรเพื่อจัดลำดับ</p>
 
             <!-- Search Input -->
             <div class="relative w-full lg:w-72">
@@ -2164,7 +2265,6 @@ onMounted(() => {
                   <Edit3 class="w-4 h-4" />
                 </button>
                 <button
-                  v-if="isAdminSystem"
                   type="button"
                   title="ลบข่าว"
                   class="p-2 rounded-xl bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-white transition-all cursor-pointer"
@@ -2267,6 +2367,8 @@ onMounted(() => {
         <!-- =====================================================
              TAB 5: ADMIN USERS MANAGEMENT (adminsystem ONLY)
         ====================================================== -->
+        <AdminTrash v-if="activeTab === 'trash'" @restored="fetchAllCollections" />
+
         <div v-if="activeTab === 'users' && isAdminSystem" class="space-y-6">
           <!-- Pending Access Requests (Google Auth waiting for role) -->
           <div
@@ -2277,6 +2379,9 @@ onMounted(() => {
               <Clock class="w-4 h-4" />
               <span>คำขอรอการอนุมัติสิทธิ์ ({{ pendingUsersList.length }})</span>
             </h2>
+            <p class="text-xs opacity-75 leading-relaxed">
+              บัญชี Google ใดก็ได้ส่งคำขอเข้ามาได้ อนุมัติเฉพาะอีเมลที่รู้จักและเป็นพนักงานจริง ถ้าไม่รู้จักให้กด "ปฏิเสธ/ลบ" และให้ adminsystem เฉพาะคนที่ไว้ใจได้
+            </p>
             <div class="space-y-3">
               <div
                 v-for="u in pendingUsersList"
@@ -2331,6 +2436,11 @@ onMounted(() => {
               <Users class="w-4 h-4 text-[#00C864] dark:text-[#00FF88]" />
               <span>รายชื่อผู้ดูแลทั้งหมด ({{ approvedUsersList.length }})</span>
             </h2>
+            <ul class="text-xs opacity-75 leading-relaxed list-disc pl-5 space-y-0.5">
+              <li><b>เปลี่ยนตำแหน่ง</b>: เลือกในช่องตำแหน่ง ระบบจะถามยืนยันก่อน และมีผลทันที เลือก <b>pending</b> เพื่อระงับสิทธิ์ชั่วคราวโดยไม่ลบบัญชี</li>
+              <li><b>ตั้งรหัสผ่านใหม่</b>: พิมพ์รหัสอย่างน้อย 6 ตัว (แนะนำ 12 ตัวขึ้นไป) แล้วกด "บันทึกรหัส" จากนั้นแจ้งรหัสให้เจ้าของบัญชีทางช่องทางส่วนตัว</li>
+              <li><b>ลบบัญชี</b> (ไอคอนถังขยะสีแดง): ลบถาวร กู้คืนไม่ได้ เปลี่ยนตำแหน่งหรือลบบัญชีของตัวเองไม่ได้</li>
+            </ul>
             <div class="space-y-3">
               <div
                 v-for="u in approvedUsersList"
@@ -2363,10 +2473,12 @@ onMounted(() => {
                     :value="u.role"
                     :disabled="u.id === currentUser?.id"
                     class="px-3 py-1.5 rounded-xl bg-white/80 dark:bg-black/40 border border-current/15 text-xs font-semibold disabled:opacity-50"
-                    @change="updateAdminUserRole(u, ($event.target as HTMLSelectElement).value as 'admin' | 'adminsystem')"
+                    aria-label="ตำแหน่ง"
+                    @change="onRoleSelect(u, $event)"
                   >
                     <option value="admin">admin</option>
                     <option value="adminsystem">adminsystem</option>
+                    <option value="pending">pending (ระงับสิทธิ์)</option>
                   </select>
 
                   <!-- Change Password -->
@@ -2374,8 +2486,10 @@ onMounted(() => {
                     <input
                       v-model="userPasswordDraft[u.id]"
                       type="password"
-                      placeholder="รหัสผ่านใหม่..."
-                      class="w-32 px-3 py-1.5 rounded-xl bg-white/80 dark:bg-black/40 border border-current/15 text-xs focus:outline-none focus:border-[#00C864]"
+                      placeholder="รหัสใหม่ 6 ตัวขึ้นไป"
+                      minlength="6"
+                      aria-label="รหัสผ่านใหม่"
+                      class="w-40 px-3 py-1.5 rounded-xl bg-white/80 dark:bg-black/40 border border-current/15 text-xs focus:outline-none focus:border-[#00C864]"
                     >
                     <button
                       type="button"
@@ -2392,7 +2506,8 @@ onMounted(() => {
                   <button
                     type="button"
                     :disabled="u.id === currentUser?.id"
-                    title="ลบบัญชี"
+                    title="ลบบัญชีถาวร (กู้คืนไม่ได้)"
+                    aria-label="ลบบัญชีถาวร"
                     class="p-2 rounded-xl text-red-600 dark:text-red-400 hover:bg-red-500/15 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed transition-colors"
                     @click="deleteAdminUser(u)"
                   >
@@ -2455,9 +2570,10 @@ onMounted(() => {
                       <label class="px-4 py-2.5 rounded-xl bg-[#00C864]/15 hover:bg-[#00C864] text-[#00A854] hover:text-white text-xs font-bold cursor-pointer flex items-center gap-2 transition-all">
                         <Upload class="w-4 h-4" />
                         <span>{{ uploadingImage ? 'กำลังอัปโหลด...' : 'เลือกรูปภาพจากเครื่อง' }}</span>
-                        <input type="file" accept="image/*" class="hidden" :disabled="uploadingImage" @change="onProductImageSelect">
+                        <input type="file" accept="image/*,.heic,.heif" class="hidden" :disabled="uploadingImage" @change="onProductImageSelect">
                       </label>
                     </div>
+                    <p class="mt-1.5 text-[11px] opacity-60">{{ IMAGE_UPLOAD_HINT }} · แนะนำรูปแนวนอน (16:9) เพราะการ์ดสินค้าแสดงแบบแนวนอน</p>
                     <p v-if="imageUploadError" role="alert" class="mt-2 text-xs text-red-600 dark:text-red-400">{{ imageUploadError }}</p>
                   </div>
 
@@ -2495,6 +2611,8 @@ onMounted(() => {
                     <label class="block text-xs font-bold mb-1">จุดเด่น / คุณสมบัติ (บรรทัดละ 1 ข้อ)</label>
                     <textarea v-model="productForm.featuresText" rows="3" placeholder="รองรับการใช้งานผ่านเว็บเบราว์เซอร์&#10;เชื่อมต่อฐานข้อมูลองค์กรได้" class="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-black/50 border border-current/15 text-sm" />
                   </div>
+
+                  <AdminTranslationFields v-if="productForm.translations" v-model="productForm.translations" :fields="productTranslationFields" />
 
                   <details class="space-y-3 border-t border-current/10 pt-3">
                     <summary class="cursor-pointer text-xs font-bold opacity-75">ตั้งค่า URL และ SEO (ไม่บังคับ)</summary>
@@ -2574,7 +2692,7 @@ onMounted(() => {
 
           <template v-else>
           <!-- Category Filter Pills & Instant Search Bar -->
-          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div class="flex flex-col lg:flex-row lg:flex-wrap lg:items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-1.5">
               <button
                 v-for="cat in productCategories"
@@ -2588,7 +2706,26 @@ onMounted(() => {
               >
                 {{ cat }}
               </button>
+              <span class="mx-1 h-5 w-px bg-current/15" aria-hidden="true" />
+              <button
+                v-for="opt in [
+                  { key: 'all', text: 'ทุกสถานะ' },
+                  { key: 'published', text: 'แสดงบนเว็บ' },
+                  { key: 'draft', text: 'ซ่อนจากเว็บ' }
+                ]"
+                :key="opt.key"
+                type="button"
+                :aria-pressed="productStatusFilter === opt.key"
+                :class="[
+                  'px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer',
+                  productStatusFilter === opt.key ? 'bg-[#022C22] text-white dark:bg-white dark:text-[#022C22]' : 'spatial-glass border border-current/10 opacity-75 hover:opacity-100'
+                ]"
+                @click="productStatusFilter = opt.key as any"
+              >
+                {{ opt.text }}
+              </button>
             </div>
+            <p class="basis-full text-[11px] opacity-60 order-last">ไอคอนรูปตา: ตาเปิด = แสดงบนเว็บ · ตาปิด = ซ่อนจากเว็บ กดเพื่อสลับได้ทันที · ลำดับเลขด้านซ้ายคือลำดับที่แสดงบนเว็บ ลากหรือกดลูกศรเพื่อจัดลำดับ</p>
 
             <!-- Search Input -->
             <div class="relative w-full lg:w-72">
@@ -2726,7 +2863,6 @@ onMounted(() => {
                   <Edit3 class="w-4 h-4" />
                 </button>
                 <button
-                  v-if="isAdminSystem"
                   type="button"
                   title="ลบสินค้า"
                   class="p-2 rounded-xl bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-white transition-all cursor-pointer"
@@ -2845,8 +2981,9 @@ onMounted(() => {
         <div class="max-w-md w-full rounded-3xl bg-white dark:bg-[#03150e] border border-red-500/30 shadow-2xl p-6 space-y-4" @click.stop>
           <h3 class="text-base font-extrabold text-red-600 dark:text-red-400">ยืนยันการลบข้อมูล</h3>
           <p class="text-sm opacity-80">
-            ต้องการลบรายการ <strong class="font-bold">"{{ deleteTarget.item.title || deleteTarget.item.clientName || deleteTarget.item.name }}"</strong> ออกจากระบบใช่หรือไม่?
+            ต้องการลบรายการ <strong class="font-bold">"{{ deleteTarget.item.title || deleteTarget.item.clientName || deleteTarget.item.name }}"</strong> ใช่หรือไม่?
           </p>
+          <p class="text-xs opacity-60">รายการจะย้ายไปที่ "ถังขยะ" และกู้คืนได้ภายหลัง</p>
           <div class="flex items-center justify-end gap-2 pt-2">
             <button type="button" :disabled="deletingEntry" class="px-4 py-2 rounded-xl bg-black/5 dark:bg-white/10 text-xs font-bold cursor-pointer disabled:opacity-50" @click="deleteTarget = null">ยกเลิก</button>
             <button type="button" :disabled="deletingEntry" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50" @click="confirmDeleteEntry">
@@ -2888,6 +3025,9 @@ onMounted(() => {
           </div>
 
           <form class="space-y-4" @submit.prevent="createAdminUser">
+            <p class="text-xs opacity-75 leading-relaxed">
+              สร้างบัญชีแล้ว ให้แจ้งอีเมลและรหัสผ่านเริ่มต้นกับเจ้าของบัญชีทางช่องทางส่วนตัว (เช่น โทรบอก) ไม่ควรส่งรวมกันในกลุ่มแชต
+            </p>
             <div>
               <label class="block text-xs font-bold mb-1">อีเมล *</label>
               <input
@@ -2934,6 +3074,7 @@ onMounted(() => {
               </div>
               <div>
                 <label class="block text-xs font-bold mb-1">สิทธิ์การใช้งาน</label>
+                <p class="text-[11px] opacity-60 mb-1">admin = แก้เนื้อหา · adminsystem = แก้เนื้อหาและจัดการบัญชี</p>
                 <select
                   v-model="newUserForm.role"
                   class="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-black/40 border border-current/20 text-sm font-semibold focus:outline-none focus:border-[#00C864]"

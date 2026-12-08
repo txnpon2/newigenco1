@@ -2,6 +2,7 @@
 import { blankBlock, blankMedia, type NewsBlock } from '~/shared/newsBlocks'
 import type { ProductSection } from '~/shared/productBlocks'
 import { uploadNewsPhotos } from '~/shared/uploadNewsPhotos'
+import { IMAGE_UPLOAD_HINT } from '~/shared/compressImage'
 import { resolveNewsImage } from '~/composables/useNews'
 
 const props = defineProps<{ createBlock?: (type: EditableType) => T }>()
@@ -133,13 +134,14 @@ async function addPhotos(event: Event, block: T) {
   uploading.value = true
   emit('busy', true)
   error.value = ''
+  const reasons: string[] = []
   try {
     const failed = await uploadNewsPhotos(files, photo => {
       block.type = 'gallery'
       block.data.media = block.data.media.filter(media => media.url)
       block.data.media.push({ ...blankMedia(), ...photo })
-    })
-    if (failed) error.value = 'อัปโหลดไม่สำเร็จ ' + failed + ' รูป กรุณาตรวจชนิดและขนาดไฟล์'
+    }, reason => reasons.push(reason))
+    if (failed) error.value = 'อัปโหลดไม่สำเร็จ ' + failed + ' รูป (' + reasons.join(', ') + ')'
   } finally {
     uploading.value = false
     emit('busy', false)
@@ -174,12 +176,13 @@ async function addPhotos(event: Event, block: T) {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <label class="inline-flex cursor-pointer rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-2 text-xs font-bold transition-colors">
             {{ uploading ? 'กำลังอัปโหลด…' : '+ เลือกรูปภาพ (เลือกได้หลายรูป)' }}
-            <input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif" class="sr-only" :disabled="uploading" @change="addPhotos($event, block)">
+            <input type="file" multiple accept="image/*,.heic,.heif" class="sr-only" :disabled="uploading" @change="addPhotos($event, block)">
           </label>
           <span v-if="block.data.media.filter(m => m.url).length" class="text-xs opacity-60">
             {{ block.data.media.filter(m => m.url).length }} รูป (กด ← → เพื่อสลับลำดับรูป)
           </span>
         </div>
+        <p class="text-[11px] opacity-60">{{ IMAGE_UPLOAD_HINT }}</p>
         <div class="flex flex-wrap gap-3">
           <template v-for="(photo, i) in block.data.media" :key="i">
             <div v-if="photo.url" class="relative rounded-xl border border-current/10 p-1.5 bg-black/[0.02] dark:bg-white/[0.03] space-y-1">
